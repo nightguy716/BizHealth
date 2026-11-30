@@ -360,41 +360,14 @@ export default function App() {
 
   async function handleExportExcel() {
     if (!results) return;
-    const backendUrl = getBackendBaseUrl();
     setExporting(true);
     try {
-      if (!backendUrl) throw new Error('Backend not connected');
-      const body = {
-        company:    companyContext,
-        industry,
-        score:      healthScore,
-        ratios:     results.ratioValues,
-        statuses:   results.statuses,
-        inputs,
-        historical,
-        ai_insights: aiInsights || {},
-      };
-      const res = await fetch(`${backendUrl}/export/excel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.detail || `Export failed (${res.status})`);
-      }
-      const blob = await res.blob();
-      const url  = URL.createObjectURL(blob);
-      const a    = document.createElement('a');
-      const co   = companyContext.name || 'Valoreva';
-      a.href     = url;
-      a.download = `Valoreva-${co.replace(/\s+/g,'-')}-Analysis.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const { downloadIbWorkbook } = await import('../lib/ibExcelExport');
+      await downloadIbWorkbook({ companyContext, industry, inputs, historical, aiInsights });
     } catch (e) {
+      console.error('IB workbook export failed', e);
       try {
         await exportExcelClientFallback();
-        alert(`Backend export failed (${e.message}). Downloaded IB-style local model workbook instead.`);
       } catch (fallbackErr) {
         alert('Excel export failed: ' + e.message + ` | Fallback failed: ${fallbackErr.message}`);
       }

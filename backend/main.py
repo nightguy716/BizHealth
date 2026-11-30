@@ -18,6 +18,7 @@ import csv
 import json
 import math
 import time
+import re
 import asyncio
 import requests
 import anthropic
@@ -2693,6 +2694,75 @@ class AssistantChatRequest(BaseModel):
     user_input: str
     messages: List[AssistantMessage] = []
 
+
+def _assistant_extract_tickers(text: str) -> List[str]:
+    raw = str(text or "")
+    out: List[str] = []
+    if not raw:
+        return out
+    patterns = [
+        r"\b(?:NSE|BSE|NYSE|NASDAQ):[A-Z0-9._-]{1,20}\b",
+        r"\b[A-Z][A-Z0-9._-]{0,20}\.(?:NS|BO)\b",
+    ]
+    for pat in patterns:
+        for m in re.findall(pat, raw, flags=re.IGNORECASE):
+            t = m.upper()
+            if t not in out:
+                out.append(t)
+    return out[:3]
+
+
+def _assistant_local_reply(path: str, user_input: str) -> str:
+    q = (user_input or "").strip()
+    ql = q.lower()
+    p = (path or "/").lower()
+    tickers = _assistant_extract_tickers(q)
+    ticker_block = ""
+    if tickers or any(x in ql for x in ("ticker", "symbol", ".ns", ".bo", "nse:", "bse:")):
+        lines = [
+            "Ticker guide:",
+            "- India: RELIANCE.NS, TCS.NS, INFY.NS (or NSE:RELIANCE).",
+            "- BSE: TCS.BO (or BSE:TCS).",
+            "- US: AAPL, MSFT, NVDA.",
+            "- If lookup fails, add exchange prefix/suffix (.NS/.BO or NSE:/BSE:).",
+        ]
+        if tickers:
+            lines.insert(1, f"- Detected: {', '.join(tickers)}")
+        ticker_block = "\n".join(lines)
+
+    if "risk-copilot" in p or "risk copilot" in ql:
+        base = (
+            "Risk Copilot quick flow:\n"
+            "1) Set positions and candidate trade.\n"
+            "2) Run Pre-Trade, Stress, Correlation, and Hedges.\n"
+            "3) Check Readiness and apply fixes.\n"
+            "4) Export IC note."
+        )
+        return f"{base}\n\n{ticker_block}" if ticker_block else base
+    if "watchlist" in p or "watchlist" in ql:
+        base = (
+            "Watchlist quick flow:\n"
+            "- Add stock from search.\n"
+            "- Prices/news auto-refresh.\n"
+            "- Use Ping/Alert for movement updates."
+        )
+        return f"{base}\n\n{ticker_block}" if ticker_block else base
+    if "dashboard" in p or "dashboard" in ql or "ratio" in ql or "health" in ql:
+        base = (
+            "Dashboard quick flow:\n"
+            "1) Load company or enter inputs.\n"
+            "2) Click Calculate.\n"
+            "3) Review ratio cards and table.\n"
+            "If a ratio is N/A, required fields are missing."
+        )
+        return f"{base}\n\n{ticker_block}" if ticker_block else base
+    if ticker_block:
+        return ticker_block
+    return (
+        "I can guide Dashboard, Watchlist, Risk Copilot, and Journal workflows. "
+        "Tell me your page and goal for exact steps."
+    )
+
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:
     raw = os.environ.get(name, "").strip()
     try:
@@ -2971,10 +3041,8 @@ async def debate_stream(req: DebateRequest, request: Request):
 
 @app.post("/assistant/chat")
 async def assistant_chat(req: AssistantChatRequest, request: Request):
-    _check_rate(_get_ip(request), "lookup", request)
+    _check_rate(_get_ip(request), "search", request)
     api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=500, detail="ANTHROPIC_API_KEY not configured on server")
 
     user_input = (req.user_input or "").strip()
     if not user_input:
@@ -2985,6 +3053,16 @@ async def assistant_chat(req: AssistantChatRequest, request: Request):
     model = os.environ.get("ANTHROPIC_ASSISTANT_MODEL", "claude-haiku-4-5").strip() or "claude-haiku-4-5"
     path = (req.path or "/").strip() or "/"
     history = req.messages[-10:] if req.messages else []
+
+    if not api_key:
+        return {
+            "reply": _assistant_local_reply(path, user_input),
+            "meta": {
+                "model": "local-fallback",
+                "path": path,
+                "trace_id": _risk_trace("assistant_local"),
+            },
+        }
 
     system = (
         "You are Valoreva Assistant, an in-app financial product guide. "
@@ -3034,9 +3112,23 @@ async def assistant_chat(req: AssistantChatRequest, request: Request):
             },
         }
     except anthropic.APIError as e:
-        raise HTTPException(status_code=502, detail=f"Anthropic API error: {e}")
+        return {
+            "reply": f"{_assistant_local_reply(path, user_input)}\n\n(Cloud AI temporary issue: {e})",
+            "meta": {
+                "model": "local-fallback",
+                "path": path,
+                "trace_id": _risk_trace("assistant_local"),
+            },
+        }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return {
+            "reply": f"{_assistant_local_reply(path, user_input)}\n\n(Cloud AI temporary issue: {e})",
+            "meta": {
+                "model": "local-fallback",
+                "path": path,
+                "trace_id": _risk_trace("assistant_local"),
+            },
+        }
 
 
 # -- Full stock-list autocomplete ----------------------------------------------

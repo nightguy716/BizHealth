@@ -12,6 +12,7 @@
   "dependencies": {
     "@remotion/player": "^4.0.451",
     "@supabase/supabase-js": "^2.103.2",
+    "exceljs": "^4.4.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "papaparse": "^5.5.3",
